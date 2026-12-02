@@ -55,6 +55,21 @@ curl --fail http://127.0.0.1:18310/api/auth/login \
 
 验证可比较容量 0、5 及覆盖全部候选时的积压量，核对同板位输入重复时报错，以及打乱行序后留出指标可复现。
 
+## 两种擦法的成对试擦与推广
+
+审批通过的运行可再开一张成对试擦单，比较旧法（`legacy`）与新法（`new`）。效果指标统一为擦后残胶覆盖率（百分点，越低越好）。
+
+1. 分析员 `POST /api/cleaning-trials` 提交 `run_id` 与可选 `draw_seed`。系统在**同板同画像**微区内按稳定顺序两两配对，每对只抽一次签决定哪边用新法；抽签结果随单持久化，重试或补录都复用同一配对，不再重抽。落单微区进入 `unpaired_zone_ids`，不参加试擦。
+2. 用 `PUT /api/cleaning-trials/{id}/pairs/{pair_no}/readings/{side}` 录入每边读数，`side` 为抽签归属。读数支持三种模式：`exact`（单点）、`range`（已知区间）、`missed`（漏测，给 `possible.low/high` 的可能读数范围，缺省 0–100）。差值按 `旧法 − 新法` 做区间传播：只有整段区间都大于 0 才算该对新法占优。
+3. 临时换法在请求里带 `executed_method`，系统标记 `protocol_deviation` 并保留抽签分组（仍按原 `side` 归并），读数事件流可追溯实际擦法。
+4. 同一 `(pair, side)` 再次提交即为更正：旧读数被覆盖，`trial_reading_events` 保留全部历史（`is_correction=true`），画像与总体结论按最新读数重算。
+5. 推广门槛：某画像下**每个已完成配对的差值区间都为正**且聚合区间下限大于 0，该画像才是 `new_dominant`；只有试擦单内全部画像都占优，总体才是 `new_dominant`。否则为 `not_confirmed`，没有任何完整配对时为 `pending`。
+6. 审核员对占优画像 `POST /api/cleaning-trials/{id}/rollout-orders` 签发推广单，按微区 `zone_ids` 派工；签发瞬间把当时的配对、区间和结论冻结进单据 `evidence`。
+7. 晚到的复测更正若使某画像优势无法确认：**已开擦**（`started`）的推广单按原单收尾为 `new_finished`；**未开擦**（`issued`）的单据撤回为 `cancelled` 并把擦法改回旧法。更正接口的 `rollout_changes` 直接返回每张单据的处置。
+8. 推广复测 `POST /api/rollout-orders/{id}/rechecks` 只挂在推广单上，不回写试擦数据；`GET /api/rollout-orders/{id}/rechecks` 同时回读签发时冻结的证据。未开擦单也可由审核员 `POST /api/rollout-orders/{id}/use-legacy` 主动切回旧法。
+
+试擦与读数事件的审计动作分别带 `trial.`、`rollout.` 前缀，可在 `GET /api/audit` 复核。规则实现见 `backend/src/domain/trial.py`，表结构见 `backend/migrations/002_trial.sql`，无数据库的规则测试在 `backend/tests/`。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。

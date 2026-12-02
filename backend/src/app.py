@@ -13,7 +13,7 @@ from src.enums import Role
 from src.errors import configure_errors
 from src.middleware import limit_body, request_context
 from src.models import audit
-from src.routes import auth, datasets, reviews, runs
+from src.routes import auth, datasets, reviews, runs, trials
 from src.security import require
 
 
@@ -39,7 +39,8 @@ app = FastAPI(title=contract.TITLE, description=contract.WORKFLOW, version="1.0.
 configure_errors(app)
 app.middleware("http")(limit_body)
 app.middleware("http")(request_context)
-for router in (auth.router, datasets.router, runs.router, reviews.router):
+for router in (auth.router, datasets.router, runs.router, reviews.router,
+               trials.trial_router, trials.order_router):
     app.include_router(router, prefix="/api")
 
 
@@ -60,6 +61,16 @@ def workflow():
         "observation": contract.Observation.model_json_schema(),
         "parameters": contract.Parameters.model_json_schema(),
         "handoff_rule": decision.RULE, "handoff_route": "/api/runs/{run_id}/release/sign-removal-rework",
+        "paired_wipe_trial": {
+            "resource": "/api/cleaning-trials",
+            "unit": "microzone pair within the same board and residue profile",
+            "assignment": "one draw per pair, stored forever; retries never redraw",
+            "metric": "post-wipe residue coverage percentage; lower is better",
+            "missed_reading": "record the possible coverage range; differences propagate as intervals",
+            "promotion_rule": "new wipe dominates only when its whole difference interval stays positive for every profile",
+            "late_correction": "started orders finish as signed; unstarted orders return to the legacy wipe",
+            "rollout_recheck_route": "/api/rollout-orders/{order_id}/rechecks",
+        },
     }
 
 
